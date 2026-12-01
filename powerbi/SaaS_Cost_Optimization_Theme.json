@@ -1,0 +1,15 @@
+{
+  "name": "SaaS Cost Optimization Report",
+  "dataColors": ["#1F5FAD", "#0F766E", "#E0A458", "#B42318", "#94A3B8", "#0B2545", "#5FB3A8", "#B8C4D6"],
+  "background": "#FFFFFF",
+  "foreground": "#0B2545",
+  "tableAccent": "#0B2545",
+  "good": "#0F766E",
+  "neutral": "#E0A458",
+  "bad": "#B42318",
+  "textClasses": {
+    "title": { "fontFace": "Segoe UI Semibold", "fontSize": 15, "color": "#0B2545" },
+    "label": { "fontFace": "Segoe UI", "fontSize": 10, "color": "#475569" },
+    "callout": { "fontFace": "Segoe UI Bold", "fontSize": 28, "color": "#0B2545" }
+  }
+}

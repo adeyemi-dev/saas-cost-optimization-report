@@ -1,0 +1,557 @@
+/* =====================================================================================
+   SAAS COST OPTIMIZATION REPORT - ALL CODE, EXPLAINED WITH ONE EXAMPLE: ZOOM ENTERPRISE (SUB-022)
+   =====================================================================================
+   File:      SaaS_Cost_Optimization_Dataset.xlsx  (4 sheets)
+   Currency:  CAD (Canadian dollars)
+   "Today":   30 Nov 2026  (date of the usage snapshot)
+   Plan year: 1 Jan - 31 Dec 2027
+
+   HOW TO READ THIS FILE
+   - Every formula has a box above it:  WHAT it does / WHY we need it / ZOOM example.
+   - Anything after  --  is a comment. Power BI ignores comments, so you can paste
+     each formula with its comments straight into Power BI.
+   - Order matters: build them top to bottom, because later formulas use earlier ones.
+
+   ZOOM ENTERPRISE - THE RAW FACTS WE START FROM
+   Subscriptions row   : SUB-022, Zoom Enterprise, contract CNT-113, dept DEPT-05 (IT Operations)
+                         110 seats (Purchased_Licenses) x CAD 190 each (Unit_Annual_Cost_CAD)
+                         Service_Criticality = Medium, Redundancy_Flag = Partial
+   License Usage rows  : 3 user groups -> 61 / 33 / 16 seats allocated, 37 / 10 / 4 active
+   Vendor Contracts row: CNT-113 renews 28 Feb 2027, 30 days notice, minimum 90 seats
+                         (shared with Zoom Phone, 28 seats), mid-term cuts NOT allowed,
+                         exit penalty 25% + CAD 800 flat fee, expected discount 25%
+   Department Budgets  : DEPT-05 IT Operations, FY2027 budget CAD 84,000
+   ===================================================================================== */
+
+
+
+/* =====================================================================================
+   PART 1 - POWER QUERY (CLEANING)   Language: M, typed in "Add Column > Custom Column"
+   ===================================================================================== */
+
+/* --- 1a. Subscriptions > Annual_Spend_CAD -----------------------------------------
+   WHAT : yearly cost of the subscription = seats x price per seat.
+   WHY  : in Excel this column is a formula (=H2*I2). The file was saved without the
+          results, so Power BI reads it as EMPTY. Every total would be 0. We delete the
+          empty column and rebuild it here.
+   ZOOM : 110 x 190 = 20,900
+   Set the new column's type to Decimal number (1.2).                                  */
+[Purchased_Licenses] * [Unit_Annual_Cost_CAD]
+
+/* --- 1b. License Usage > Inactive_Licenses_30D -------------------------------------
+   WHAT : seats given to a user group that nobody used in the last 30 days.
+   WHY  : same empty-formula problem as above.
+   ZOOM : (61-37) + (33-10) + (16-4) = 24 + 23 + 12 = 59 unused seats
+   Type: Whole number (123).                                                          */
+[Allocated_Licenses] - [Active_Users_30D]
+
+/* --- 1c. License Usage > Utilization_Rate ------------------------------------------
+   WHAT : share of a user group's seats that were used.
+   WHY  : same empty-formula problem. The "if" stops a divide-by-zero error.
+   ZOOM : 37/61 = 61%,  10/33 = 30%,  4/16 = 25%
+   Type: Decimal number (1.2).                                                        */
+if [Allocated_Licenses] > 0 then [Active_Users_30D] / [Allocated_Licenses] else 0
+
+/* Other cleaning steps (no code needed, done with clicks):
+   - Remove the "Total / Summary" row on each sheet (Text Filters > Begins With SUB-, CNT-, USG-, DEPT-)
+   - Change text dates to Date: Contract_Start_Date, Renewal_Date, Telemetry_Snapshot_Date
+   - Trim + Clean text columns; Remove Duplicates on each ID; Close & Apply              */
+
+
+
+/* =====================================================================================
+   PART 2 - MODEL (no code; done in Model view)
+   Department Budgets[Department_ID]  1 -> *  Subscriptions[Department_ID]
+   Vendor Contracts[Contract_ID]      1 -> *  Subscriptions[Contract_ID]
+   Subscriptions[Subscription_ID]     1 -> *  License Usage[Subscription_ID]
+   All one-to-many, single direction. Delete any link from License Usage[Department_ID].
+   ZOOM: its row links UP to contract CNT-113 and department DEPT-05, and DOWN to its
+         3 usage rows. This is what lets RELATED() and RELATEDTABLE() below work.
+   ===================================================================================== */
+
+
+
+/* =====================================================================================
+   PART 3 - CALCULATED COLUMNS  (Table view > click Subscriptions > Table tools > New column)
+   A calculated column works out ONE answer PER ROW, like an Excel formula dragged down.
+   ===================================================================================== */
+
+/* --- 3.1 Active Users ---------------------------------------------------------------
+   WHAT : how many people used this app in the last 30 days, all user groups together.
+   WHY  : usage is split into 2-3 user groups per app. We need ONE number per app.
+   HOW  : RELATEDTABLE finds this app's own rows in License Usage (through the
+          Subscription_ID relationship); SUMX adds their Active_Users_30D.
+   ZOOM : 37 + 10 + 4 = 51                                                              */
+Active Users =
+SUMX ( RELATEDTABLE ( 'License Usage' ), 'License Usage'[Active_Users_30D] )
+
+
+/* --- 3.2 Usage % --------------------------------------------------------------------
+   WHAT : share of the seats we pay for that are actually used.
+   WHY  : a low number is the first sign of wasted money; it decides "cancel or keep".
+   HOW  : DIVIDE is like "/" but returns blank instead of an error if seats = 0.
+   ZOOM : 51 / 110 = 46.4%      (Column tools > Format > Percentage)                     */
+Usage % =
+DIVIDE ( Subscriptions[Active Users], Subscriptions[Purchased_Licenses] )
+
+
+/* --- 3.3 Notice Deadline ------------------------------------------------------------
+   WHAT : the last day we can tell the vendor we want a change.
+   WHY  : miss this day and the contract renews unchanged for another year.
+   HOW  : RELATED fetches a value from this app's contract row (Vendor Contracts).
+          Date minus a number of days = an earlier date.
+   ZOOM : 28 Feb 2027 - 30 days = 29 Jan 2027     (Data type: Date)                    */
+Notice Deadline =
+RELATED ( 'Vendor Contracts'[Renewal_Date] )
+    - RELATED ( 'Vendor Contracts'[Notice_Period_Days] )
+
+
+/* --- 3.4 Months After Renewal  (THE TIMING RULE) ------------------------------------
+   WHAT : how many months of 2027 are left AFTER the renewal month.
+   WHY  : discounts and dropping an app can only start after renewal, so only these
+          months can save money in 2027.
+   HOW  : if the notice deadline is already before "today" (30 Nov 2026), or the
+          renewal isn't in 2027 at all, the answer is 0. Otherwise 12 - renewal month.
+   ZOOM : deadline 29 Jan 2027 is still open; renewal month = 2 (February)
+          -> 12 - 2 = 10 months (March to December)                                    */
+Months After Renewal =
+VAR Renewal = RELATED ( 'Vendor Contracts'[Renewal_Date] )     -- Zoom: 28 Feb 2027
+RETURN
+    IF (
+        Subscriptions[Notice Deadline] < DATE ( 2026, 11, 30 )  -- deadline already missed?
+            || YEAR ( Renewal ) <> 2027,                       -- or no renewal in 2027?
+        0,                                                     -- then no saving this year
+        12 - MONTH ( Renewal )                                 -- Zoom: 12 - 2 = 10
+    )
+
+
+/* --- 3.5 Months Seat Cut ------------------------------------------------------------
+   WHAT : how many months of 2027 a SEAT CUT can save.
+   WHY  : some contracts allow cutting seats at any time (mid-term). Those can cut from
+          January = 12 months. All others must wait for renewal, like rule 3.4.
+   ZOOM : Allow_MidTerm_Reduction = "No"  -> same as Months After Renewal = 10          */
+Months Seat Cut =
+IF (
+    RELATED ( 'Vendor Contracts'[Allow_MidTerm_Reduction] ) = "Yes",
+    12,                                       -- can cut from January
+    Subscriptions[Months After Renewal]       -- Zoom: 10
+)
+
+
+/* --- 3.6 Contract Seats -------------------------------------------------------------
+   WHAT : total seats on the WHOLE contract, across every app that shares it.
+   WHY  : the contract minimum (90 for CNT-113) is for the whole contract, not per app.
+          To share it fairly we first need the contract's total seats.
+   HOW  : remember this row's contract, find every Subscriptions row with the same
+          contract, add up their seats.
+   ZOOM : CNT-113 = Zoom Enterprise 110 + Zoom Phone 28 = 138                           */
+Contract Seats =
+VAR ThisContract = Subscriptions[Contract_ID]               -- Zoom: "CNT-113"
+RETURN
+    SUMX (
+        FILTER ( Subscriptions, Subscriptions[Contract_ID] = ThisContract ),  -- both Zoom rows
+        Subscriptions[Purchased_Licenses]                                     -- 110 + 28
+    )
+
+
+/* --- 3.7 Seat Floor -----------------------------------------------------------------
+   WHAT : the fewest seats the contract lets THIS app keep = its share of the minimum.
+   WHY  : the contract will not allow us to go below this, whatever usage says.
+   HOW  : minimum x (this app's seats / all seats on the contract), rounded UP.
+          The inner ROUND(...,4) removes tiny computer rounding errors.
+   ZOOM : 90 x 110 / 138 = 71.74 -> rounded up = 72                                     */
+Seat Floor =
+ROUNDUP (
+    ROUND (
+        RELATED ( 'Vendor Contracts'[Min_License_Commitment] )      -- 90
+            * Subscriptions[Purchased_Licenses]                     -- x 110
+            / Subscriptions[Contract Seats],                        -- / 138
+        4 ),
+    0 )                                                             -- = 72
+
+
+/* --- 3.8 Seats To Keep  (THE SEATS RULE) --------------------------------------------
+   WHAT : the safe number of seats to keep.
+   WHY  : we must have enough seats for the people (plus 10% spare for new starters)
+          AND obey the contract minimum. MAX takes the bigger of the two.
+   ZOOM : people need 51 x 1.1 = 56.1 -> 57;  contract floor = 72;  bigger = 72
+          (the contract wins: we must keep 72 even though 57 would do)                  */
+Seats To Keep =
+MAX (
+    ROUNDUP ( ROUND ( Subscriptions[Active Users] * 1.1, 4 ), 0 ),  -- Zoom: 57
+    Subscriptions[Seat Floor]                                       -- Zoom: 72
+)
+
+
+/* --- 3.9 Spare Seat Value -----------------------------------------------------------
+   WHAT : the yearly cost of the seats we pay for but don't need.
+   WHY  : this is the waste that Plans A and C can recover.
+   HOW  : (seats bought - seats to keep), never below 0, x price per seat.
+   ZOOM : (110 - 72) = 38 spare seats x 190 = 7,220 a year                             */
+Spare Seat Value =
+MAX ( 0, Subscriptions[Purchased_Licenses] - Subscriptions[Seats To Keep] )
+    * Subscriptions[Unit_Annual_Cost_CAD]
+
+
+/* --- 3.10 Cancel Flag  (TRUE / FALSE) -----------------------------------------------
+   WHAT : "can we switch this app off completely?"
+   WHY  : only apps that are NOT important AND hardly used are safe to switch off.
+   HOW  : && means AND - both must be true. IN { } means "is one of".
+   ZOOM : Medium (not important: yes) but 46.4% used (under 30%: no)  -> FALSE          */
+Cancel Flag =
+Subscriptions[Service_Criticality] IN { "Low", "Medium" }   -- Zoom: TRUE
+    && Subscriptions[Usage %] < 0.30                         -- Zoom: FALSE  -> overall FALSE
+
+
+/* --- 3.11 Redundant Flag  (TRUE / FALSE) --------------------------------------------
+   WHAT : "do we already pay for another tool that does this exact job?"
+   WHY  : paying twice for the same job is waste. Only "Yes" (full overlap) counts;
+          "Partial" is not safe to drop.
+   ZOOM : Medium (yes) but Redundancy_Flag = "Partial" (Teams/Slack only partly overlap)
+          -> FALSE                                                                      */
+Redundant Flag =
+Subscriptions[Service_Criticality] IN { "Low", "Medium" }   -- Zoom: TRUE
+    && Subscriptions[Redundancy_Flag] = "Yes"                -- Zoom: FALSE -> overall FALSE
+
+
+/* --- 3.12 Exit Fee ------------------------------------------------------------------
+   WHAT : what leaving the contract RIGHT NOW would cost.
+   WHY  : leaving before renewal costs a penalty, like ending a phone contract early.
+          It must be weighed against the saving.
+   HOW  : flat fee + penalty % x annual cost x (months still owed / 12)
+          months still owed = 12 - Months Seat Cut
+   ZOOM : 800 + 25% x 20,900 x (12-10)/12 = 800 + 871 = 1,671
+          (worked out, but NOT used, because Zoom is not being cancelled)               */
+Exit Fee =
+RELATED ( 'Vendor Contracts'[Fixed_Cancellation_Fee_CAD] )                  -- 800
+    + RELATED ( 'Vendor Contracts'[Early_Termination_Penalty_Pct] )         -- 25%
+      * Subscriptions[Annual_Spend_CAD]                                     -- x 20,900
+      * ( 12 - Subscriptions[Months Seat Cut] ) / 12                        -- x 2/12
+
+
+/* --- 3.13 Cancel Saving -------------------------------------------------------------
+   WHAT : for apps being switched off, the better of two choices:
+          leave now (save the whole year, pay the fee)  OR  wait (save only after renewal).
+   WHY  : paying the fee is worth it when renewal is far away, not when it's close.
+   ZOOM : Cancel Flag is FALSE -> 0
+          (For comparison, Miro Enterprise: leave now 8,100 - 1,444 = 6,656 beats
+           waiting 8,100 x 7/12 = 4,725, so Miro gets 6,656.)                           */
+Cancel Saving =
+VAR Annual    = Subscriptions[Annual_Spend_CAD]
+VAR CancelNow = Annual - Subscriptions[Exit Fee]                 -- choice 1
+VAR Wait      = Annual * Subscriptions[Months Seat Cut] / 12     -- choice 2
+RETURN
+    IF ( Subscriptions[Cancel Flag],
+         MAX ( MAX ( CancelNow, Wait ), 0 ),    -- the better choice, never negative
+         0 )                                    -- Zoom: not cancelled -> 0
+
+
+/* --- 3.14 Fee Paid ------------------------------------------------------------------
+   WHAT : the exit fee, but ONLY if we cancel AND leaving now was the better choice.
+   WHY  : feeds the "Fees Paid" card - the real cost of the plan.
+   ZOOM : not cancelled -> 0      (Miro: 1,444)                                         */
+Fee Paid =
+VAR Annual = Subscriptions[Annual_Spend_CAD]
+RETURN
+    IF ( Subscriptions[Cancel Flag]
+            && Annual - Subscriptions[Exit Fee] > Annual * Subscriptions[Months Seat Cut] / 12,
+         Subscriptions[Exit Fee],
+         0 )
+
+
+/* --- 3.15 Saving A  (PLAN A: CUT WHAT WE DON'T USE) --------------------------------
+   WHAT : Plan A's saving for this app in 2027.
+   HOW  : switching it off? -> Cancel Saving.  Otherwise -> spare seats for the allowed months.
+   ZOOM : not cancelled -> 7,220 x 10/12 = 6,017                                       */
+Saving A =
+IF ( Subscriptions[Cancel Flag],
+     Subscriptions[Cancel Saving],                                          -- cancel path
+     Subscriptions[Spare Seat Value] * Subscriptions[Months Seat Cut] / 12 ) -- Zoom: 6,017
+
+
+/* --- 3.16 Saving B  (PLAN B: NEGOTIATE AND DROP DUPLICATES) ------------------------
+   WHAT : Plan B's saving for this app in 2027.
+   HOW  : duplicate? -> drop it (whole cost for the months allowed).
+          Otherwise -> keep every seat, take the expected discount from renewal.
+   ZOOM : not redundant -> 20,900 x 25% x 10/12 = 4,354                                */
+Saving B =
+VAR Annual   = Subscriptions[Annual_Spend_CAD]                               -- 20,900
+VAR Discount = RELATED ( 'Vendor Contracts'[Est_Renegotiation_Discount_Pct] ) -- 25%
+RETURN
+    IF ( Subscriptions[Redundant Flag],
+         Annual * Subscriptions[Months Seat Cut] / 12,                       -- drop path
+         Annual * Discount * Subscriptions[Months After Renewal] / 12 )      -- Zoom: 4,354
+
+
+/* --- 3.17 Saving C  (PLAN C: BOTH, WITHOUT COUNTING TWICE) -------------------------
+   WHAT : Plan C's saving for this app in 2027.
+   HOW  : SWITCH(TRUE(), ...) checks each line in order and uses the FIRST that is true:
+          1) switching it off?  -> Cancel Saving
+          2) duplicate?         -> drop it
+          3) otherwise          -> cut spare seats FIRST, then discount the bill that's LEFT
+   ZOOM : path 3.
+          seats: 7,220 x 10/12                          = 6,017
+          left : 20,900 - 7,220 = 13,680 x 25% x 10/12  = 2,850
+          total                                         = 8,867
+   WHY NOT A + B?  6,017 + 4,354 = 10,371 would count the same money twice: after the
+          cut, only 13,680 is left to discount, not 20,900.                            */
+Saving C =
+VAR Annual   = Subscriptions[Annual_Spend_CAD]                               -- 20,900
+VAR Discount = RELATED ( 'Vendor Contracts'[Est_Renegotiation_Discount_Pct] ) -- 25%
+VAR Spare    = Subscriptions[Spare Seat Value]                               -- 7,220
+VAR Left     = Annual - Spare                                                -- 13,680
+RETURN
+    SWITCH ( TRUE (),
+        Subscriptions[Cancel Flag],    Subscriptions[Cancel Saving],
+        Subscriptions[Redundant Flag], Annual * Subscriptions[Months Seat Cut] / 12,
+        Spare * Subscriptions[Months Seat Cut] / 12                          -- 6,017
+            + Left * Discount * Subscriptions[Months After Renewal] / 12     -- + 2,850
+    )                                                                        -- = 8,867
+
+
+/* --- 3.18 Renewal Month -------------------------------------------------------------
+   WHAT : the renewal date as text "yyyy-mm".
+   WHY  : the Page 2 chart groups spend by month. Year-first text sorts in time order.
+   ZOOM : "2027-02"                                                                    */
+Renewal Month =
+FORMAT ( RELATED ( 'Vendor Contracts'[Renewal_Date] ), "yyyy-mm" )
+
+
+/* --- 3.19 Renewal Month Name --------------------------------------------------------
+   WHAT : the same month in a friendlier form.
+   WHY  : easier to read on the chart. AFTER creating it: Column tools > Sort by column >
+          Renewal Month, so it sorts Jan, Feb, Mar... not alphabetically.
+   ZOOM : "Feb 2027"                                                                   */
+Renewal Month Name =
+FORMAT ( RELATED ( 'Vendor Contracts'[Renewal_Date] ), "mmm yyyy" )
+
+
+/* --- 3.20 Renewal Status ------------------------------------------------------------
+   WHAT : one warning word per app for the coloured chip in the Page 2 table.
+   HOW  : first TRUE rule wins:
+          Locked       = no saving possible in 2027
+          Act now      = notice deadline falls by 31 Dec 2026
+          Late renewal = 5 months or fewer left to save
+          On track     = everything else
+   ZOOM : 10 months left, deadline 29 Jan 2027  -> "On track"                         */
+Renewal Status =
+SWITCH ( TRUE (),
+    Subscriptions[Months After Renewal] = 0,                "Locked",
+    Subscriptions[Notice Deadline] <= DATE ( 2026, 12, 31 ), "Act now",
+    Subscriptions[Months After Renewal] <= 5,                "Late renewal",
+    "On track" )
+
+
+/* --- 3.21 Plan C Action -------------------------------------------------------------
+   WHAT : one word saying what Plan C does to this app (same order as Saving C).
+   ZOOM : not cancelled, not redundant, saves something, has spare seats
+          -> "Cut + discount"                                                          */
+Plan C Action =
+SWITCH ( TRUE (),
+    Subscriptions[Cancel Flag],          "Cancel",
+    Subscriptions[Redundant Flag],       "Drop",
+    Subscriptions[Saving C] = 0,         "No change",
+    Subscriptions[Spare Seat Value] > 0, "Cut + discount",
+    "Discount" )
+
+
+/* --- 3.22 Plan C Detail -------------------------------------------------------------
+   WHAT : the instruction in plain words, for the Page 3 action table.
+   ZOOM : spare seats = 110 - 72 = 38, discount 25%  -> "Cut 38 seats, 25% off"        */
+Plan C Detail =
+VAR SpareSeats = Subscriptions[Purchased_Licenses] - Subscriptions[Seats To Keep]   -- 38
+VAR Disc       = RELATED ( 'Vendor Contracts'[Est_Renegotiation_Discount_Pct] )     -- 25%
+RETURN
+SWITCH ( Subscriptions[Plan C Action],
+    "Cancel",
+        IF ( Subscriptions[Fee Paid] > 0,
+             "Cancel now, fee " & FORMAT ( Subscriptions[Fee Paid], "#,0" ),
+             "Cancel when allowed, no fee" ),
+    "Drop",           "Redundant: drop at renewal",
+    "Cut + discount", "Cut " & SpareSeats & " seats, " & FORMAT ( Disc, "0%" ) & " off",
+    "Discount",       FORMAT ( Disc, "0%" ) & " off at renewal",
+    "Locked this year" )
+
+
+
+/* =====================================================================================
+   PART 4 - HELPER TABLE FOR THE PAGE 3 CHART  (Modeling > New table)
+   WHAT : three rows (Plan A, B, C) so the plans can sit on a chart's X-axis.
+   WHY  : with three separate measures and no X-axis, the bars squash together.
+   After creating: Plan column > Column tools > Sort by column > Sort.
+   Do NOT connect it to any other table.
+   ===================================================================================== */
+Plans =
+DATATABLE (
+    "Plan", STRING, "Sort", INTEGER,
+    { { "Plan A · Cut unused", 1 }, { "Plan B · Negotiate", 2 }, { "Plan C · Both", 3 } }
+)
+
+
+
+/* =====================================================================================
+   PART 5 - MEASURES   (click the Measures table > Home > New measure, ONE at a time)
+   A measure ADDS UP the column answers for whatever the visual is showing:
+   - on a card with no filter -> all 50 apps
+   - on Zoom's row of a table -> Zoom only
+   - with "IT Operations" picked in a slicer -> only IT's 6 apps
+   Below: "ALL = " is the whole-company value, "ZOOM = " is the value on Zoom's row.
+   Money measures: Format > Custom > "CAD "#,0      Percent measures: Percentage, 1 dp
+   ===================================================================================== */
+
+-- ---------------- PAGE 1: WHERE THE MONEY GOES ----------------
+
+Total Spend =                                    -- yearly cost.          ALL = 600,835  ZOOM = 20,900
+SUM ( Subscriptions[Annual_Spend_CAD] )
+
+Savings Target =                                 -- 15% of spend.         ALL = 90,125   ZOOM = 3,135
+[Total Spend] * 0.15
+
+Budget =                                         -- FY2027 SaaS budget.   ALL = 619,000  IT dept = 84,000
+SUM ( 'Department Budgets'[Annual_SaaS_Budget_CAD] )
+
+Spend vs Budget =                                -- + means over budget.  ALL = -18,165  IT dept = +4,005
+[Total Spend] - [Budget]
+
+Total Seats =                                    -- seats paid for.       ALL = 2,157    ZOOM = 110
+SUM ( Subscriptions[Purchased_Licenses] )
+
+Total Active Users =                             -- people active (30d).  ALL = 1,595    ZOOM = 51
+SUM ( 'License Usage'[Active_Users_30D] )
+
+Overall Usage % =                                -- active / seats.       ALL = 73.9%    ZOOM = 46.4%
+DIVIDE ( [Total Active Users], [Total Seats] )
+
+Spare Seat Cost =                                -- yearly cost of spare. ALL = 74,340   ZOOM = 7,220
+SUM ( Subscriptions[Spare Seat Value] )
+
+Spare Seats =                                    -- number of spare seats. ALL = 283     ZOOM = 38
+SUMX ( Subscriptions,
+       MAX ( 0, Subscriptions[Purchased_Licenses] - Subscriptions[Seats To Keep] ) )
+
+Subscription Count =                             -- apps in view.         ALL = 50       ZOOM = 1
+DISTINCTCOUNT ( Subscriptions[Subscription_ID] )
+
+Contract Count =                                 -- contracts in view.    ALL = 35       ZOOM = 1
+DISTINCTCOUNT ( Subscriptions[Contract_ID] )
+
+-- Card labels (small grey line under each big number). Text, so no number format.
+Label Total Spend    = FORMAT ( [Subscription Count], "#,0" ) & " subscriptions · "
+                       & FORMAT ( [Contract Count], "#,0" ) & " contracts"
+Label Savings Target = "Must land in Jan – Dec 2027"
+Label Usage          = FORMAT ( [Total Active Users], "#,0" ) & " active of "
+                       & FORMAT ( [Total Seats], "#,0" ) & " seats"          -- ZOOM: "51 active of 110 seats"
+Label Spare Seats    = FORMAT ( [Spare Seats], "#,0" ) & " seats above need" -- ZOOM: "38 seats above need"
+
+
+-- ---------------- PAGE 2: WHAT HOLDS SAVINGS BACK ----------------
+
+Spend Renewing Q1 =                              -- renews Jan-Mar 2027.  ALL = 349,140  ZOOM = 20,900 (Feb)
+CALCULATE ( [Total Spend],
+    'Vendor Contracts'[Renewal_Date] >= DATE ( 2027, 1, 1 ),
+    'Vendor Contracts'[Renewal_Date] <= DATE ( 2027, 3, 31 ) )
+
+Label Q1 =                                       -- "58% of spend · 9+ months of savings"
+FORMAT ( DIVIDE ( [Spend Renewing Q1], [Total Spend] ), "0%" ) & " of spend · 9+ months of savings"
+
+Urgent Notice Count =                            -- deadlines by 31 Dec.  ALL = 9        ZOOM = 0 (29 Jan)
+CALCULATE ( DISTINCTCOUNT ( Subscriptions[Contract_ID] ),
+    Subscriptions[Notice Deadline] >= DATE ( 2026, 11, 30 ),
+    Subscriptions[Notice Deadline] <= DATE ( 2026, 12, 31 ) )
+
+Urgent Notice Text =                             -- card text: "9 contracts" (& joins text; + would fail)
+COALESCE ( [Urgent Notice Count], 0 ) & " contracts"
+
+Inactive Seats =                                 -- unused seats (30d).   ALL = 562      ZOOM = 59
+SUM ( 'License Usage'[Inactive_Licenses_30D] )
+
+Label Inactive =                                 -- ALL: "327 in Shelfware Risk groups"  ZOOM: "35 in..."
+FORMAT ( CALCULATE ( [Inactive Seats],
+         'License Usage'[Efficiency_Classification] = "Shelfware Risk" ), "#,0" )
+    & " in Shelfware Risk groups"
+
+Spend Locked =                                   -- nothing can change.   ALL = 23,810 (NetSuite)  ZOOM = 0
+CALCULATE ( [Total Spend], Subscriptions[Months After Renewal] = 0 )
+
+Renewal Colour =                                 -- bar colour on the monthly chart. ZOOM (10 months) = blue
+VAR M = MAX ( Subscriptions[Months After Renewal] )
+RETURN SWITCH ( TRUE (), M = 0, "#B42318", M <= 5, "#E0A458", "#1F5FAD" )
+
+Status Colour =                                  -- chip background.  ZOOM "On track" = mint #E6F4F1
+SWITCH ( SELECTEDVALUE ( Subscriptions[Renewal Status] ),
+    "Act now", "#FDECEA", "On track", "#E6F4F1", "Late renewal", "#FDF3E3", "Locked", "#E2E8F0" )
+
+Status Text Colour =                             -- chip text.        ZOOM "On track" = dark teal #0B5E57
+SWITCH ( SELECTEDVALUE ( Subscriptions[Renewal Status] ),
+    "Act now", "#9F1C12", "On track", "#0B5E57", "Late renewal", "#8A4A06", "Locked", "#334155" )
+
+
+-- ---------------- PAGE 3: WHICH PLAN TO CHOOSE ----------------
+
+Plan A Savings = SUM ( Subscriptions[Saving A] )   -- ALL = 76,820   ZOOM = 6,017
+Plan B Savings = SUM ( Subscriptions[Saving B] )   -- ALL = 88,470   ZOOM = 4,354
+Plan C Savings = SUM ( Subscriptions[Saving C] )   -- ALL = 141,240  ZOOM = 8,867
+
+Plan A % = DIVIDE ( [Plan A Savings], [Total Spend] )   -- ALL = 12.8% (misses 15%)   ZOOM = 28.8%
+Plan B % = DIVIDE ( [Plan B Savings], [Total Spend] )   -- ALL = 14.7% (misses 15%)   ZOOM = 20.8%
+Plan C % = DIVIDE ( [Plan C Savings], [Total Spend] )   -- ALL = 23.5% (beats 15%)    ZOOM = 42.4%
+
+Plan Savings =                                   -- chart: picks the right plan for each bar of the Plans table
+SWITCH ( SELECTEDVALUE ( Plans[Sort] ), 1, [Plan A Savings], 2, [Plan B Savings], 3, [Plan C Savings] )
+
+Plan Colour =                                    -- teal if the bar beats the target, grey if not
+IF ( [Plan Savings] >= [Savings Target], "#0F766E", "#94A3B8" )
+
+Fees Paid =                                      -- exit fees paid.       ALL = 1,444 (Miro)  ZOOM = 0
+SUM ( Subscriptions[Fee Paid] )
+
+Apps Cancelled =                                 -- apps switched off.    ALL = 6
+CALCULATE ( COUNTROWS ( Subscriptions ), Subscriptions[Cancel Flag] )
+
+Apps Dropped =                                   -- duplicates dropped (not already cancelled). ALL = 2
+CALCULATE ( COUNTROWS ( Subscriptions ),
+    Subscriptions[Redundant Flag], NOT Subscriptions[Cancel Flag] )
+
+Label Plan A = "CAD " & FORMAT ( [Plan A Savings], "#,0" )
+    & IF ( [Plan A Savings] >= [Savings Target], " · meets 15%", " · misses 15%" )
+Label Plan B = "CAD " & FORMAT ( [Plan B Savings], "#,0" )
+    & IF ( [Plan B Savings] >= [Savings Target], " · meets 15%", " · misses 15%" )
+Label Plan C = "CAD " & FORMAT ( [Plan C Savings], "#,0" )
+    & IF ( [Plan C Savings] >= [Savings Target],
+           " · beats target by " & FORMAT ( [Plan C Savings] - [Savings Target], "#,0" ),
+           " · misses 15%" )                     -- ALL: "CAD 141,240 · beats target by 51,115"
+Label Plan C Cost = "exit fees · " & [Apps Cancelled] & " cancelled · " & [Apps Dropped] & " dropped"
+
+Action Colour =                                  -- action chip background. ZOOM "Cut + discount" = light blue
+SWITCH ( SELECTEDVALUE ( Subscriptions[Plan C Action] ),
+    "Cancel", "#FDECEA", "Drop", "#FDF3E3", "Cut + discount", "#E8F0FA", "Discount", "#E6F4F1", "#E2E8F0" )
+
+Action Text Colour =                             -- action chip text. ZOOM = dark blue #164A8A
+SWITCH ( SELECTEDVALUE ( Subscriptions[Plan C Action] ),
+    "Cancel", "#9F1C12", "Drop", "#8A4A06", "Cut + discount", "#164A8A", "Discount", "#0B5E57", "#334155" )
+
+Recommendation Text =
+"Plan C saves CAD " & FORMAT ( [Plan C Savings], "#,0" )
+    & " (" & FORMAT ( [Plan C %], "0.0%" ) & ") against a target of CAD "
+    & FORMAT ( [Savings Target], "#,0" ) & ", for CAD "
+    & FORMAT ( [Fees Paid], "#,0" ) & " in exit fees."
+
+-- Optional stress test: first Modeling > New parameter > Numeric range "Savings Achieved %"
+-- (0.5 to 1, step 0.05, default 1). Plan C still beats the target down to about 65%.
+Plan C Realistic = [Plan C Savings] * [Savings Achieved % Value]
+
+
+
+/* =====================================================================================
+   ZOOM ENTERPRISE - THE WHOLE STORY IN 10 LINES
+   1. Raw: 110 seats x 190, Medium, Partial overlap (Teams/Slack), contract CNT-113.
+   2. Cleaning rebuilds its yearly cost: 20,900.
+   3. 51 people used it  ->  46.4% usage  ->  too used to cancel (Cancel Flag FALSE).
+   4. Only partly duplicated  ->  not dropped (Redundant Flag FALSE).
+   5. Renews Feb 2027, deadline 29 Jan still open  ->  10 months can save.
+   6. People need 57 seats, but its share of the contract minimum is 72  ->  keep 72.
+   7. 38 spare seats x 190 = 7,220 a year  ->  Plan A saves 6,017 (10 months).
+   8. 25% discount  ->  Plan B saves 4,354.
+   9. Plan C: cut 38 seats (6,017) + 25% off the remaining 13,680 (2,850) = 8,867.
+  10. Report: top row of the Page 3 action list - "Cut + discount · Cut 38 seats, 25% off · CAD 8,867".
+   ===================================================================================== */
